@@ -265,9 +265,22 @@ body.kb nav.tabs, body.kb .sessbar, body.kb .sesstop { display: none; }
 .results { list-style: none; margin: 6px 0 0; padding: 0; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); box-shadow: 0 8px 20px rgb(0 0 0 / .08); overflow: hidden; }
 
 /* Exercise picker rows */
-.plist { display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); list-style: none; margin: 0; padding: 0; }
+.plist { position: relative; display: flex; flex-direction: column; background: var(--surface); border: 1px solid var(--line); border-radius: var(--r); list-style: none; margin: 0; padding: 0; }
 .prow { display: flex; align-items: center; gap: 4px; padding-left: 12px; }
 .prow + .prow { border-top: 1px solid var(--line); }
+.prow.reorder { padding-left: 2px; }
+.drag-handle { touch-action: none; cursor: grab; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+.drag-handle:active { cursor: grabbing; }
+body.is-dragging { user-select: none; -webkit-user-select: none; cursor: grabbing; }
+.prow.dragging {
+  position: fixed; z-index: 20; margin: 0;
+  background: var(--surface); border: 1px solid var(--accent);
+  border-radius: var(--r); box-shadow: 0 10px 28px rgb(0 0 0 / .2);
+}
+.prow.drag-placeholder { background: var(--accent-soft); opacity: .55; pointer-events: none; }
+.prow.drag-placeholder:first-child { border-radius: var(--r) var(--r) 0 0; }
+.prow.drag-placeholder:last-child { border-radius: 0 0 var(--r) var(--r); }
+.plist.is-sorting .prow.dragging:first-child + .prow { border-top: 0; }
 .pick-btn { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; background: transparent; border: 0; text-align: left; padding: 8px 0; min-height: 56px; }
 .box { width: 24px; height: 24px; border-radius: 6px; border: 2px solid var(--ink-3); display: grid; place-items: center; flex: none; color: transparent; }
 .box svg.ic { width: 16px; height: 16px; stroke-width: 3; }
@@ -419,6 +432,7 @@ const ICON_INFO = svg('<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01
 const ICON_SEARCH = svg('<circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/>');
 const ICON_TIMER = svg('<circle cx="12" cy="13.5" r="7.5"/><path d="M12 9.5v4l2.5 1.5M9.5 3h5"/>');
 const ICON_PLAY = svg('<path d="M8 5.5v13l10.5-6.5z"/>');
+const ICON_GRIP = svg('<circle cx="9" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.3" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.3" fill="currentColor" stroke="none"/>');
 
 /* ---------- helpers ---------- */
 const $ = (s, r = document) => r.querySelector(s);
@@ -738,10 +752,11 @@ function toolbar(back, backLabel, withDate) {
     ${withDate ? `<input type="date" id="d-date" value="${d.date}" max="${todayISO()}" aria-label="Fecha de la sesión">` : ''}
   </div>`;
 }
-function pickRow(name, on) {
+function pickRow(name, on, reorder = false) {
   const x = exInfo(name), last = lastEntry(name, S.draft.id);
   const meta = last ? `Última vez: ${setsLine(last.sets.slice(0, 3))}` : [x.e, x.mine ? 'creado por ti' : ''].filter(Boolean).join(', ');
-  return `<li class="prow"><button type="button" class="pick-btn" data-act="toggleplan" data-ex="${esc(name)}" aria-pressed="${on}">
+  const handle = reorder ? `<button type="button" class="ib drag-handle" id="drag-${hash(name)}" data-drag="plan" data-ex="${esc(name)}" aria-label="Reordenar ${esc(name)}">${ICON_GRIP}</button>` : '';
+  return `<li class="prow${reorder ? ' reorder' : ''}">${handle}<button type="button" class="pick-btn" data-act="toggleplan" data-ex="${esc(name)}" aria-pressed="${on}">
       <span class="box">${ICON_CHECK}</span><span class="t"><b>${esc(name)}</b>${meta ? `<small>${esc(meta)}</small>` : ''}</span></button>
     <button type="button" class="ib" data-act="info" data-ex="${esc(name)}" aria-label="Cómo se hace: ${esc(name)}">${ICON_INFO}</button></li>`;
 }
@@ -757,7 +772,7 @@ function viewPlan() {
   return `<section class="stack">
     ${toolbar('back-pick', 'Cambiar día')}
     <h2>Arma tu rutina</h2>
-    <p class="hint">Marca los ejercicios de hoy.</p>
+    <p class="hint">Marca los ejercicios de hoy. Arrastra para cambiar el orden.</p>
     <form class="search" data-form="search" role="search">${ICON_SEARCH}
       <input class="text" id="q" type="search" autocomplete="off" placeholder="Buscar ejercicio: remo, sentadilla, plancha…" value="${esc(q)}" aria-label="Buscar ejercicio" aria-controls="q-results">
     </form>
@@ -765,7 +780,7 @@ function viewPlan() {
   </section>
   <section class="stack">
     <h3>${S.planFrom ? `Tu última rutina de ${x.name}, ${fmtDate(S.planFrom)}` : `Tu rutina de ${x.name}`} (${d.plan.length})</h3>
-    ${d.plan.length ? `<ul class="plist">${d.plan.map(n => pickRow(n, true)).join('')}</ul>` : `<p class="empty">Todavía no hay ejercicios. Búscalos arriba o márcalos de la lista de abajo.</p>`}
+    ${d.plan.length ? `<ul class="plist" id="plan-list">${d.plan.map(n => pickRow(n, true, d.plan.length > 1)).join('')}</ul>` : `<p class="empty">Todavía no hay ejercicios. Búscalos arriba o márcalos de la lista de abajo.</p>`}
   </section>
   ${shown.length ? `<section class="stack">
     <h3>${x.groups.length ? `Más ejercicios de ${x.name}` : 'Los que más usas'}</h3>
@@ -1355,6 +1370,19 @@ function togglePlan(name) {
   } else d.plan.push(name);
   keepLocal(); render();
 }
+function movePlan(from, to) {
+  const d = S.draft;
+  if (!d || from === to || from < 0 || to < 0 || from >= d.plan.length || to >= d.plan.length) return;
+  const [ex] = d.plan.splice(from, 1);
+  d.plan.splice(to, 0, ex);
+  if (d.entries.length > 1) {
+    const order = new Map(d.plan.map((n, i) => [n, i]));
+    d.entries.sort((a, b) => (order.get(a.ex) ?? 999) - (order.get(b.ex) ?? 999));
+  }
+  if (d.id) persistDraft(); else keepLocal();
+  render();
+  announce(`${ex}, posición ${to + 1} de ${d.plan.length}`);
+}
 function createExercise() {
   const name = (S.inputs.q || '').trim().replace(/\s+/g, ' ').slice(0, 60);
   if (!name) return;
@@ -1487,7 +1515,127 @@ document.addEventListener('click', ev => {
 });
 document.addEventListener('keydown', ev => {
   const tr = ev.target.closest?.('tr[data-act="pick"]');
-  if (tr && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); tr.click(); }
+  if (tr && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); tr.click(); return; }
+  const dh = ev.target.closest?.('[data-drag="plan"]');
+  if (dh && (ev.key === 'ArrowUp' || ev.key === 'ArrowDown')) {
+    ev.preventDefault();
+    const from = S.draft?.plan?.indexOf(dh.dataset.ex) ?? -1;
+    if (from >= 0) movePlan(from, from + (ev.key === 'ArrowUp' ? -1 : 1));
+  }
+});
+main.addEventListener('pointerdown', ev => {
+  const handle = ev.target.closest?.('[data-drag="plan"]');
+  if (!handle || !ev.isPrimary || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+  const li = handle.closest('li.prow'), list = li?.closest('#plan-list');
+  if (!li || !list || !(S.draft?.plan?.length > 1)) return;
+  const pointerId = ev.pointerId, startY = ev.clientY;
+  const fromIndex = [...list.children].indexOf(li);
+  const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let lastY = startY, started = false, rect = null, placeholder = null, raf = 0;
+
+  try { handle.setPointerCapture(pointerId); } catch {}
+
+  const updatePosition = () => {
+    li.style.transform = `translate3d(0, ${lastY - startY}px, 0)`;
+    const dragCenterY = rect.top + (lastY - startY) + rect.height / 2;
+    const others = [...list.children].filter(el => el !== li && el !== placeholder);
+    const listTop = list.getBoundingClientRect().top;
+    let target = null;
+    for (const el of others) {
+      if (dragCenterY < listTop + el.offsetTop + el.offsetHeight / 2) { target = el; break; }
+    }
+    let next = placeholder.nextElementSibling;
+    while (next && next === li) next = next.nextElementSibling;
+    if (next !== target) {
+      const prevTop = new Map(others.map(el => [el, el.getBoundingClientRect().top]));
+      if (target) list.insertBefore(placeholder, target); else list.appendChild(placeholder);
+      if (!reducedMotion) {
+        const newListTop = list.getBoundingClientRect().top;
+        const moved = [];
+        for (const el of others) {
+          const dy = prevTop.get(el) - (newListTop + el.offsetTop);
+          if (Math.abs(dy) > 0.5) {
+            el.style.transition = 'none';
+            el.style.transform = `translate3d(0, ${dy}px, 0)`;
+            moved.push(el);
+          }
+        }
+        if (moved.length) {
+          void list.offsetHeight;
+          for (const el of moved) {
+            el.style.transition = 'transform .16s ease-out';
+            el.style.transform = '';
+          }
+        }
+      }
+      try { navigator.vibrate?.(8); } catch {}
+    }
+  };
+
+  const tick = () => {
+    const topEdge = ($('header.top')?.getBoundingClientRect().bottom || 60) + 48;
+    const botEdge = ($('.sessbar')?.getBoundingClientRect().top || innerHeight - 60) - 48;
+    let dy = 0;
+    if (lastY < topEdge) dy = -Math.min(10, Math.ceil((topEdge - lastY) / 6));
+    else if (lastY > botEdge) dy = Math.min(10, Math.ceil((lastY - botEdge) / 6));
+    if (dy) {
+      const y0 = window.scrollY;
+      window.scrollBy(0, dy);
+      if (window.scrollY !== y0) updatePosition();
+    }
+    raf = requestAnimationFrame(tick);
+  };
+
+  const begin = () => {
+    started = true;
+    rect = li.getBoundingClientRect();
+    placeholder = document.createElement('li');
+    placeholder.className = 'prow drag-placeholder';
+    placeholder.setAttribute('aria-hidden', 'true');
+    placeholder.style.height = rect.height + 'px';
+    list.insertBefore(placeholder, li);
+    li.classList.add('dragging');
+    li.style.left = rect.left + 'px';
+    li.style.top = rect.top + 'px';
+    li.style.width = rect.width + 'px';
+    list.classList.add('is-sorting');
+    document.body.classList.add('is-dragging');
+    try { navigator.vibrate?.(10); } catch {}
+    raf = requestAnimationFrame(tick);
+  };
+
+  const onMove = e => {
+    if (e.pointerId !== pointerId) return;
+    lastY = e.clientY;
+    if (!started && Math.abs(lastY - startY) >= 4) begin();
+    if (started) updatePosition();
+  };
+
+  const onTouchMove = e => { e.preventDefault(); };
+
+  const finish = commit => {
+    removeEventListener('pointermove', onMove);
+    removeEventListener('pointerup', onUp);
+    removeEventListener('pointercancel', onCancel);
+    removeEventListener('blur', onCancel);
+    removeEventListener('touchmove', onTouchMove);
+    cancelAnimationFrame(raf);
+    try { if (handle.hasPointerCapture(pointerId)) handle.releasePointerCapture(pointerId); } catch {}
+    if (!started) return;
+    const newIndex = [...list.children].filter(el => el !== li).indexOf(placeholder);
+    document.body.classList.remove('is-dragging');
+    if (commit && newIndex >= 0 && newIndex !== fromIndex) movePlan(fromIndex, newIndex);
+    else render();
+  };
+
+  const onUp = e => { if (e.pointerId === pointerId) finish(true); };
+  const onCancel = e => { if (!e.pointerId || e.pointerId === pointerId) finish(false); };
+
+  addEventListener('pointermove', onMove);
+  addEventListener('pointerup', onUp);
+  addEventListener('pointercancel', onCancel);
+  addEventListener('blur', onCancel);
+  if (ev.pointerType === 'touch') addEventListener('touchmove', onTouchMove, { passive: false });
 });
 main.addEventListener('input', ev => {
   const t = ev.target; if (!t.id) return;
