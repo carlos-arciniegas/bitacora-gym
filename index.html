@@ -229,9 +229,11 @@ nav.tabs a[aria-current="page"] { color: var(--ink); border-top-color: var(--acc
 .sesstop { max-width: 640px; margin: 0 auto 8px; display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 10px; background: var(--ink); color: var(--bg); border-radius: 10px; padding: 6px 6px 6px 14px; font-size: .95rem; }
 .sesstop b { font-family: var(--display); font-size: 1.3rem; font-weight: 700; }
 .sesstop .btn { background: var(--bg); color: var(--ink); border-color: var(--bg); }
+.sesstop .btn.alt { background: transparent; color: var(--bg); border-color: var(--bg); }
 .rest { display: inline-flex; align-items: center; gap: 6px; min-height: 44px; min-width: 44px; padding: 0 10px; border: 1px solid currentColor; border-radius: 8px; background: transparent; color: inherit; font-family: var(--display); font-size: 1.3rem; font-weight: 700; }
 .rest.done { background: var(--bg); color: var(--ink); border-color: var(--bg); }
 .restpanel { flex-basis: 100%; display: flex; align-items: center; gap: 8px; padding-block: 4px 2px; }
+.restpanel.notif { border-top: 1px solid color-mix(in srgb, currentColor 20%, transparent); padding-top: 8px; margin-top: 2px; }
 .restpanel .lbl { flex: 1; min-width: 0; font-size: .9rem; }
 .restpanel b { min-width: 3ch; text-align: center; }
 .restpanel .step { min-width: 48px; padding: 0 6px; }
@@ -419,7 +421,7 @@ const S = {
   progEx: null, progMetric: 'e1rm', wRange: '3m', confirm: null,
   db: null, downloads: null, status: 'loading', loaded: { w: false, s: false, c: false },
   sync: '', syncErr: false, clearing: false, errs: {}, autoReps: new Set(),
-  rest: { secs: 90, end: null, done: false, open: false }, routineAt: {}, planFrom: null,
+  rest: { secs: 90, end: null, done: false, open: false, notif: true, ex: '' }, routineAt: {}, planFrom: null,
   progView: 'nivel', weekGoals: {}, celebrateUntil: 0, progSeen: null,
 };
 const svg = (d, cls = 'ic') => `<svg class="${cls}" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
@@ -701,6 +703,7 @@ function render() {
 function sessTop() {
   const el = $('#sesstop'), d = S.draft;
   const on = S.status === 'ready' && S.stage === 'log' && !!d && hasContent(d), r = S.rest;
+  const perm = canNotify() ? Notification.permission : null;
   el.hidden = !on;
   el.innerHTML = on ? `<span id="sb-time">${elapsed(d) || 'En curso'}</span>
     <button class="rest ${r.done ? 'done' : ''}" data-act="restpanel" aria-expanded="${r.open}" aria-label="Descanso entre series">${ICON_TIMER}<span id="rest-t">${r.end ? fmtClock(restLeft()) : r.done ? '¡Listo!' : fmtClock(r.secs)}</span></button>
@@ -708,7 +711,12 @@ function sessTop() {
     ${r.open ? `<div class="restpanel"><span class="lbl">Descanso</span>
       <button class="btn step" data-act="restadj" data-v="-15" aria-label="Quitar 15 segundos">−15</button><b>${fmtClock(r.secs)}</b>
       <button class="btn step" data-act="restadj" data-v="15" aria-label="Agregar 15 segundos">+15</button>
-      <button class="btn" data-act="${r.end ? 'reststop' : 'reststart'}">${r.end ? 'Detener' : 'Iniciar'}</button></div>` : ''}` : '';
+      <button class="btn" data-act="${r.end ? 'reststop' : 'reststart'}">${r.end ? 'Detener' : 'Iniciar'}</button></div>
+      ${perm === 'default' ? `<div class="restpanel notif"><span class="lbl">Aviso en reloj</span><button class="btn" data-act="notifreq">Activar</button></div>`
+      : perm === 'granted' ? `<div class="restpanel notif"><span class="lbl">Aviso en reloj</span>
+        <button class="btn alt" data-act="notiftest">Probar</button>
+        <button class="btn ${r.notif ? '' : 'alt'}" data-act="notiftoggle" aria-pressed="${r.notif}">${r.notif ? 'Activo' : 'Pausado'}</button></div>`
+      : perm === 'denied' ? `<div class="restpanel notif"><span class="lbl">Avisos bloqueados en el navegador</span></div>` : ''}` : ''}` : '';
 }
 
 function exampleBanner() {
@@ -892,7 +900,37 @@ function exCard(name) {
 /* --- Rest timer --- */
 const fmtClock = s => `${Math.floor(s / 60)}:${pad(s % 60)}`;
 const restLeft = () => Math.max(0, Math.ceil((S.rest.end - Date.now()) / 1000));
-let audio = null, beeps = [], wake = null, restSave;
+let audio = null, beeps = [], wake = null, restSave, restTimer = 0;
+const canNotify = () => !S.alarm && typeof Notification === 'function';
+function closeRestNotif() {
+  try {
+    navigator.serviceWorker?.getRegistration?.().then(reg =>
+      reg?.getNotifications?.({ tag: 'bitacora-rest' }).then(ns => ns.forEach(n => n.close()))
+    ).catch(() => {});
+  } catch {}
+}
+async function fireNotif(title, body) {
+  const opts = {
+    body,
+    icon: 'icons/icon-192.png',
+    badge: 'icons/icon-192.png',
+    tag: 'bitacora-rest',
+    renotify: true,
+    vibrate: [300, 150, 300],
+    silent: false,
+  };
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration?.();
+    const swReg = reg?.active ? reg : (reg ? await navigator.serviceWorker.ready : null);
+    if (swReg?.showNotification) { await swReg.showNotification(title, opts); return true; }
+    new Notification(title, opts);
+    return true;
+  } catch { return false; }
+}
+function showRestNotif() {
+  if (!canNotify() || Notification.permission !== 'granted' || !S.rest.notif) return;
+  fireNotif('¡Descanso terminado!', S.rest.ex ? `${S.rest.ex} · siguiente serie.` : 'Listo para la siguiente serie.');
+}
 function unlockAudio() {
   try { audio ||= new (window.AudioContext || window.webkitAudioContext)(); audio.resume?.(); } catch { audio = null; }
 }
@@ -911,12 +949,15 @@ function scheduleBeeps(delay) {
 async function keepAwake() {
   try { if (!wake && navigator.wakeLock) { wake = await navigator.wakeLock.request('screen'); wake.addEventListener('release', () => { wake = null; }); } } catch {}
 }
-function startRest() {
+function startRest(ex) {
   const r = S.rest; unlockAudio();
+  if (ex) r.ex = ex;
   r.end = Date.now() + r.secs * 1000; r.done = false;
+  closeRestNotif();
+  clearTimeout(restTimer); restTimer = setTimeout(tickRest, r.secs * 1000);
   scheduleBeeps(r.secs); keepAwake(); syncAlarm(); sessTop();
 }
-function stopRest() { S.rest.end = null; S.rest.done = false; cancelBeeps(); syncAlarm(); sessTop(); }
+function stopRest() { clearTimeout(restTimer); S.rest.end = null; S.rest.done = false; cancelBeeps(); closeRestNotif(); syncAlarm(); sessTop(); }
 function syncAlarm() {
   S.alarm?.set(S.rest.end).then(r => {
     if (r?.exact === false && !S.askedExact) {
@@ -928,16 +969,23 @@ function syncAlarm() {
 function adjustRest(delta) {
   const r = S.rest, now = Date.now();
   r.secs = Math.min(600, Math.max(15, r.secs + delta));
-  if (r.end) { r.end = Math.max(now + 1000, r.end + delta * 1000); scheduleBeeps((r.end - now) / 1000); syncAlarm(); }
+  if (r.end) {
+    r.end = Math.max(now + 1000, r.end + delta * 1000);
+    clearTimeout(restTimer); restTimer = setTimeout(tickRest, Math.max(0, r.end - now));
+    scheduleBeeps((r.end - now) / 1000); syncAlarm();
+  }
   sessTop();
   clearTimeout(restSave); restSave = setTimeout(saveSettings, 800);
 }
 function tickRest() {
   const r = S.rest; if (!r.end) return;
   if (r.end > Date.now()) { const el = document.getElementById('rest-t'); if (el) el.textContent = fmtClock(restLeft()); return; }
+  const late = Date.now() - r.end;
+  clearTimeout(restTimer);
   // Coming back after the rest already ended elsewhere (the notification sounded): no late beep
-  if (Date.now() - r.end > 3000) cancelBeeps(); else if (audio?.state === 'suspended') audio.resume?.();
+  if (late > 3000) cancelBeeps(); else if (audio?.state === 'suspended') audio.resume?.();
   r.end = null; r.done = true; S.alarm?.set(null).catch(() => {});
+  if (!S.alarm && (document.hidden || late <= 30000)) showRestNotif();
   try { navigator.vibrate?.([300, 150, 300]); } catch {}
   announce('Descanso terminado'); sessTop();
   setTimeout(() => { if (r.done && !r.end) { r.done = false; sessTop(); } }, 8000);
@@ -1422,6 +1470,27 @@ document.addEventListener('click', ev => {
     case 'restadj': unlockAudio(); return adjustRest(+b.dataset.v);
     case 'reststart': return startRest();
     case 'reststop': return stopRest();
+    case 'notifreq':
+      Notification.requestPermission().then(res => {
+        if (res === 'granted') {
+          S.rest.notif = true;
+          try { localStorage.setItem('bitacora-notif', '1'); } catch {}
+          toast('Avisos activados. Toca Probar para verificar tu reloj.');
+        } else if (res === 'denied') {
+          toast('Permiso bloqueado. Actívalo en los ajustes del navegador.');
+        }
+        sessTop();
+      });
+      return;
+    case 'notiftoggle':
+      S.rest.notif = !S.rest.notif;
+      try { localStorage.setItem('bitacora-notif', S.rest.notif ? '1' : '0'); } catch {}
+      toast(S.rest.notif ? 'Avisos en reloj activados' : 'Avisos en reloj pausados');
+      return sessTop();
+    case 'notiftest':
+      fireNotif('¡Descanso terminado!', 'Prueba de aviso para tu reloj.')
+        .then(ok => toast(ok ? 'Notificación de prueba enviada' : 'No se pudo enviar la notificación.'));
+      return;
     case 'doneex': {
       const list = sessionList(d), i = list.indexOf(ex);
       S.open.delete(ex);
@@ -1469,7 +1538,7 @@ document.addEventListener('click', ev => {
     }
     case 'pick': S.progEx = ex; render(); window.scrollTo({ top: 0 }); return;
     case 'newsession':
-      stopRest(); S.rest.open = false; wake?.release?.(); newDraft(); toast('Sesión guardada.');
+      stopRest(); S.rest.open = false; S.rest.ex = ''; wake?.release?.(); newDraft(); toast('Sesión guardada.');
       return goTab('entrenar');
     case 'wrange': S.wRange = b.dataset.v; return render();
     case 'metric': S.progMetric = b.dataset.v; return render();
@@ -1695,7 +1764,7 @@ main.addEventListener('submit', ev => {
     if (!d.plan.includes(ex)) d.plan.push(ex);
     document.activeElement?.blur?.();
     persistDraft(); render();
-    if (mode !== 'c') startRest();
+    if (mode !== 'c') startRest(ex);
     celebrate();
     if (prev != null && e1rm(set.kg, set.reps) > prev + 1e-9) toast(`¡Récord! 1RM estimado de ${fw(e1rm(set.kg, set.reps))} ${S.unit}`);
   }
@@ -1758,7 +1827,7 @@ function ready() {
 }
 function onErr(err) { console.error(err); setSync('Sin conexión', true); }
 async function boot() {
-  try { const u = localStorage.getItem('bitacora-unit'); if (u === 'kg' || u === 'lb') S.unit = u; } catch {}
+  try { const u = localStorage.getItem('bitacora-unit'); if (u === 'kg' || u === 'lb') S.unit = u; if (localStorage.getItem('bitacora-notif') === '0') S.rest.notif = false; } catch {}
   const t = location.hash.slice(1); if (TABS.includes(t)) S.tab = t;
   render();
   let db = null;
